@@ -9,6 +9,62 @@
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Montserrat:wght@400;600;700;900&display=swap" rel="stylesheet">
   <!-- Librería SheetJS para exportar a Microsoft Excel (.xlsx) nativo -->
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    function filterClientsTable() {
+      const searchVal = (document.getElementById("clientSearchInput")?.value || "").toLowerCase().trim();
+      const filtered = clientsData.filter(c =>
+        c.name.toLowerCase().includes(searchVal) ||
+        c.phone.toLowerCase().includes(searchVal) ||
+        c.address.toLowerCase().includes(searchVal)
+      );
+
+      const cTbody = document.getElementById("clientsTableBody");
+      if (!cTbody) return;
+
+      cTbody.innerHTML = filtered.length === 0 ? `<tr><td colspan="5" style="text-align:center; color:var(--chalk-muted);">No se encontraron clientes.</td></tr>` :
+        filtered.sort((a,b) => b.points - a.points).map(c => `
+          <tr>
+            <td><strong>${c.name}</strong></td>
+            <td>${c.phone}</td>
+            <td>${c.address}</td>
+            <td><span class="tag tag-points">⭐ ${c.points} pts</span></td>
+            <td>
+              <button class="btn btn-ghost" style="padding:3px 6px; font-size:0.75rem; margin-right:4px;" onclick="applyClientOrder('${c.phone}')" title="Cargar a Pedido">🛒 Usar</button>
+              <button class="btn btn-ghost" style="padding:3px 6px; font-size:0.75rem;" onclick="viewClientHistory('${c.phone}')" title="Ver Historial">📜</button>
+            </td>
+          </tr>
+        `).join("");
+    }
+
+    function viewClientHistory(phone) {
+      const client = clientsData.find(c => c.phone === phone);
+      if (!client) return;
+      const history = salesData.filter(s => s.clientPhone === phone || s.clientName.toLowerCase() === client.name.toLowerCase());
+
+      let msg = `📜 HISTORIAL DE COMPRAS: ${client.name.toUpperCase()}
+`;
+      msg += `Puntos acumulados: ${client.points} pts
+`;
+      msg += `Total compras registradas: ${history.length}
+
+`;
+
+      if (history.length === 0) {
+        msg += "Aún no registra compras en este turno/historial activo.";
+      } else {
+        let totalSpent = 0;
+        history.forEach((h, idx) => {
+          totalSpent += h.total;
+          msg += `${idx + 1}. [${h.date} ${h.time}] - $${h.total.toLocaleString('es-CL')} (${h.channel})
+`;
+        });
+        msg += `
+Total gastado: $${totalSpent.toLocaleString('es-CL')}`;
+      }
+      alert(msg);
+    }
+
+</script>
+
   <style>
     :root {
       --bg-dark: #121316;
@@ -340,7 +396,81 @@
     .bar-header { display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 3px; }
     .bar-track { height: 8px; background: var(--bg-input); border-radius: 4px; overflow: hidden; }
     .bar-fill { height: 100%; background: var(--orange-accent); border-radius: 4px; }
-  </style>
+
+    /* RECEIPT MODAL AND PRINT STYLES */
+    .receipt-modal-overlay {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0, 0, 0, 0.75);
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .receipt-modal-content {
+      background: #ffffff;
+      color: #000000;
+      font-family: 'Courier New', Courier, monospace;
+      width: 100%;
+      max-width: 350px;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+    }
+    .receipt-header {
+      text-align: center;
+      border-bottom: 1px dashed #000;
+      padding-bottom: 10px;
+      margin-bottom: 10px;
+    }
+    .receipt-title {
+      font-size: 1.3rem;
+      font-weight: bold;
+      text-transform: uppercase;
+    }
+    .receipt-divider {
+      border-top: 1px dashed #000;
+      margin: 10px 0;
+    }
+    .receipt-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.9rem;
+      margin: 3px 0;
+    }
+    .receipt-notes {
+      margin-top: 8px;
+      padding: 6px;
+      background: #f0f0f0;
+      border-left: 3px solid #333;
+      font-size: 0.85rem;
+    }
+
+    @media print {
+      body * {
+        visibility: hidden !important;
+      }
+      #receiptPrintArea, #receiptPrintArea * {
+        visibility: visible !important;
+      }
+      #receiptPrintArea {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        max-width: 80mm;
+        margin: 0;
+        padding: 0;
+        background: white;
+        color: black;
+      }
+      .no-print {
+        display: none !important;
+      }
+    }
+
+</style>
 </head>
 <body>
 
@@ -413,7 +543,7 @@
             </div>
             <div class="form-group">
               <label>Método de Pago</label>
-              <select id="salePayment">
+              <select id="salePayment" onchange="toggleCashGiven()">
                 <option value="Efectivo">Efectivo</option>
                 <option value="Débito / POS">Débito / Tarjeta POS</option>
                 <option value="Transferencia">Transferencia</option>
@@ -442,6 +572,22 @@
             <span style="font-size: 0.8rem; color: var(--chalk-muted); font-weight: normal;">Cantidades</span>
           </div>
           <div class="grid-3" id="beveragesContainer"></div>
+
+          <!-- NOTAS / OBSERVACIONES Y COBRO EN EFECTIVO -->
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 14px;">
+            <div class="form-group">
+              <label>📝 Observaciones / Notas de Cocina</label>
+              <input type="text" id="orderNotes" placeholder="Ej: Sin cebolla, masa delgada, entregar rápido">
+            </div>
+            <div id="cashGivenGroup" class="form-group">
+              <label>💵 Efectivo Entregado ($)</label>
+              <input type="number" id="cashGiven" value="0" min="0" step="500" oninput="calcTotalOrder()" placeholder="Ej: 20000">
+            </div>
+            <div id="cashChangeGroup" class="form-group">
+              <label>🪙 Vuelto / Cambio ($)</label>
+              <input type="text" id="cashChangeDisplay" style="font-weight: 700; color: var(--gold-vip); background: #000;" readonly value="-bash">
+            </div>
+          </div>
 
           <!-- DESCUENTOS, REGALOS Y TOTALES -->
           <div style="background: var(--bg-input); border-radius: 8px; padding: 14px; margin: 16px 0;">
@@ -542,6 +688,9 @@
           <div class="card-title">
             <span>Directorio de Clientes</span>
             <span style="font-size: 0.85rem; color: var(--gold-vip);" id="totalClientsCount">0 clientes</span>
+          </div>
+          <div style="margin-bottom: 10px;">
+            <input type="text" id="clientSearchInput" placeholder="🔍 Buscar por nombre, teléfono o dirección..." oninput="filterClientsTable()">
           </div>
           <div class="table-container" style="max-height: 380px;">
             <table>
@@ -658,6 +807,20 @@
 
     <!-- PANEL 5: DASHBOARD DE DECISIONES -->
     <div id="tab-dashboard" class="tab-panel">
+      <div class="card" style="margin-bottom: 16px; padding: 12px 18px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+          <div style="font-weight: 700; font-size: 1.05rem;">📊 Control y Analítica Financiera</div>
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <label style="font-size: 0.85rem; color: var(--chalk-muted); margin: 0;">Filtrar por Período:</label>
+            <select id="dashboardDateFilter" onchange="renderDashboard()" style="width: auto; padding: 6px 12px;">
+              <option value="today">📅 Hoy</option>
+              <option value="week">🗓️ Esta Semana</option>
+              <option value="month">📆 Este Mes</option>
+              <option value="all" selected>🌐 Todo el Historial</option>
+            </select>
+          </div>
+        </div>
+      </div>
       <div class="kpi-grid">
         <div class="kpi-card" style="border-left-color: var(--green-cash);">
           <div class="kpi-title">Ingresos Totales (Ventas)</div>
@@ -684,6 +847,12 @@
           <div class="kpi-value" id="kpiPointsAwarded">0 pts</div>
           <div class="kpi-sub">Fidelización activa</div>
         </div>
+      </div>
+
+      <!-- DESGLOSE DE MEDIOS DE PAGO -->
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="card-title">💳 Desglose de Ingresos por Medio de Pago</div>
+        <div id="paymentBreakdownGrid" class="grid-4" style="text-align: center;"></div>
       </div>
 
       <div class="grid-2">
@@ -840,6 +1009,19 @@
       calcTotalOrder();
     }
 
+    function toggleCashGiven() {
+      const paymentMethod = document.getElementById("salePayment").value;
+      const cashGivenGrp = document.getElementById("cashGivenGroup");
+      const cashChangeGrp = document.getElementById("cashChangeGroup");
+      if (paymentMethod === "Efectivo") {
+        if (cashGivenGrp) cashGivenGrp.style.display = "block";
+        if (cashChangeGrp) cashChangeGrp.style.display = "block";
+      } else {
+        if (cashGivenGrp) cashGivenGrp.style.display = "none";
+        if (cashChangeGrp) cashChangeGrp.style.display = "none";
+      }
+    }
+
     function calcTotalOrder() {
       const baseSelectedCount = document.querySelectorAll('#baseIngredientsContainer input[type="checkbox"]:checked').length;
       const pizzaPrice = baseSelectedCount > 0 ? PIZZA_BASE_PRICE : 0;
@@ -873,10 +1055,17 @@
       const netTotal = Math.max(0, grossTotal - discountAmount);
       document.getElementById("finalTotalDisplay").value = `$${netTotal.toLocaleString('es-CL')}`;
 
+      const cashGivenInput = parseFloat(document.getElementById("cashGiven")?.value) || 0;
+      const changeAmount = Math.max(0, cashGivenInput - netTotal);
+      const cashChangeDisplay = document.getElementById("cashChangeDisplay");
+      if (cashChangeDisplay) {
+        cashChangeDisplay.value = `$${changeAmount.toLocaleString('es-CL')}`;
+      }
+
       const pointsEarned = Math.floor(netTotal / 100);
       document.getElementById("pointsEarnedPreview").innerHTML = `✨ Esta compra otorgará <strong>${pointsEarned} puntos de fidelidad</strong> al cliente.`;
 
-      return { grossTotal, discountAmount, netTotal, pointsEarned };
+      return { grossTotal, discountAmount, netTotal, pointsEarned, cashGiven: cashGivenInput, changeAmount };
     }
 
     function checkClientMatch() {
@@ -930,6 +1119,8 @@
 
       const calc = calcTotalOrder();
 
+      const notes = document.getElementById("orderNotes") ? document.getElementById("orderNotes").value.trim() : "";
+
       const newOrder = {
         id: Date.now(),
         date: new Date().toISOString().split('T')[0],
@@ -946,26 +1137,38 @@
         promoType: document.getElementById("promoType").value,
         discountAmount: calc.discountAmount,
         total: calc.netTotal,
-        pointsEarned: calc.pointsEarned
+        pointsEarned: calc.pointsEarned,
+        notes: notes,
+        cashGiven: calc.cashGiven,
+        changeAmount: calc.changeAmount
       };
 
       salesData.unshift(newOrder);
       localStorage.setItem("zetas_sales_v3", JSON.stringify(salesData));
 
       let existingClient = clientsData.find(c => c.phone === clientPhone || c.name.toLowerCase() === clientName.toLowerCase());
+      const promoType = document.getElementById("promoType").value;
+      const discountInput = parseFloat(document.getElementById("discountValue").value) || 0;
+      let pointsRedeemed = 0;
+
+      if (promoType === "Canje Puntos" && discountInput > 0) {
+        pointsRedeemed = discountInput;
+      }
+
       if (existingClient) {
-        existingClient.points += calc.pointsEarned;
+        existingClient.points = Math.max(0, existingClient.points - pointsRedeemed) + calc.pointsEarned;
         existingClient.address = clientAddress;
       } else {
         clientsData.push({
           name: clientName,
           phone: clientPhone,
           address: clientAddress,
-          points: calc.pointsEarned + 50,
+          points: Math.max(0, 50 - pointsRedeemed) + calc.pointsEarned,
           birthday: ""
         });
       }
       localStorage.setItem("zetas_clients_v3", JSON.stringify(clientsData));
+      printReceipt(newOrder.id);
 
       document.getElementById("orderForm").reset();
       Object.keys(beverageQuantities).forEach(k => beverageQuantities[k] = 0);
@@ -1136,7 +1339,7 @@
             <td>${s.discountAmount > 0 ? `<span style="color:var(--red-alert);">-$${s.discountAmount.toLocaleString('es-CL')} (${s.promoType})</span>` : 'Sin dcto.'}</td>
             <td style="font-weight:800; color:var(--green-cash);">$${s.total.toLocaleString('es-CL')}</td>
             <td><span class="tag tag-points">+${s.pointsEarned} pts</span></td>
-            <td><button class="btn btn-danger" onclick="deleteSale(${s.id})" style="padding:4px 8px; font-size:0.75rem;">🗑️</button></td>
+            <td><button class="btn btn-ghost" onclick="printReceipt(${s.id})" style="padding:4px 8px; font-size:0.75rem; margin-right:4px;" title="Imprimir Ticket">🖨️</button><button class="btn btn-danger" onclick="deleteSale(${s.id})" style="padding:4px 8px; font-size:0.75rem;" title="Eliminar">🗑️</button></td>
           </tr>
         `).join("");
 
@@ -1154,16 +1357,7 @@
         `).join("");
 
       document.getElementById("totalClientsCount").innerText = `${clientsData.length} inscritos`;
-      const cTbody = document.getElementById("clientsTableBody");
-      cTbody.innerHTML = clientsData.sort((a,b) => b.points - a.points).map(c => `
-        <tr>
-          <td><strong>${c.name}</strong></td>
-          <td>${c.phone}</td>
-          <td>${c.address}</td>
-          <td><span class="tag tag-points">⭐ ${c.points} pts</span></td>
-          <td><button class="btn btn-ghost" style="padding:3px 6px; font-size:0.75rem;" onclick="applyClientOrder('${c.phone}')">Seleccionar</button></td>
-        </tr>
-      `).join("");
+      filterClientsTable();
 
       renderDashboard();
     }
@@ -1181,25 +1375,69 @@
     }
 
     function renderDashboard() {
-      const totalSales = salesData.reduce((acc, curr) => acc + curr.total, 0);
-      const totalExpenses = expensesData.reduce((acc, curr) => acc + curr.amount, 0);
+      const filterMode = document.getElementById("dashboardDateFilter")?.value || "all";
+      const now = new Date();
+      const todayStr = now.toISOString().split('T')[0];
+
+      // Calculate start date of week (Monday)
+      const dayOfWeek = now.getDay() || 7; // 1 = Mon, 7 = Sun
+      const monday = new Date(now);
+      monday.setDate(now.getDate() - (dayOfWeek - 1));
+      const mondayStr = monday.toISOString().split('T')[0];
+
+      // Calculate start date of month
+      const firstDayMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+
+      const filteredSales = salesData.filter(s => {
+        if (filterMode === "today") return s.date === todayStr;
+        if (filterMode === "week") return s.date >= mondayStr;
+        if (filterMode === "month") return s.date >= firstDayMonthStr;
+        return true;
+      });
+
+      const filteredExpenses = expensesData.filter(e => {
+        if (filterMode === "today") return e.date === todayStr;
+        if (filterMode === "week") return e.date >= mondayStr;
+        if (filterMode === "month") return e.date >= firstDayMonthStr;
+        return true;
+      });
+
+      const totalSales = filteredSales.reduce((acc, curr) => acc + curr.total, 0);
+      const totalExpenses = filteredExpenses.reduce((acc, curr) => acc + curr.amount, 0);
       const netMargin = totalSales - totalExpenses;
       const marginPct = totalSales > 0 ? ((netMargin / totalSales) * 100).toFixed(1) : 0;
-      const avgTicket = salesData.length > 0 ? Math.round(totalSales / salesData.length) : 0;
-      const totalPoints = salesData.reduce((acc, curr) => acc + curr.pointsEarned, 0);
+      const avgTicket = filteredSales.length > 0 ? Math.round(totalSales / filteredSales.length) : 0;
+      const totalPoints = filteredSales.reduce((acc, curr) => acc + curr.pointsEarned, 0);
 
       document.getElementById("kpiTotalIncome").innerText = `$${totalSales.toLocaleString('es-CL')}`;
-      document.getElementById("kpiOrdersCount").innerText = `${salesData.length} pedidos realizados`;
+      document.getElementById("kpiOrdersCount").innerText = `${filteredSales.length} pedidos realizados`;
       document.getElementById("kpiTotalExpenses").innerText = `$${totalExpenses.toLocaleString('es-CL')}`;
-      document.getElementById("kpiExpensesCount").innerText = `${expensesData.length} salidas de caja`;
+      document.getElementById("kpiExpensesCount").innerText = `${filteredExpenses.length} salidas de caja`;
       document.getElementById("kpiNetMargin").innerText = `$${netMargin.toLocaleString('es-CL')}`;
       document.getElementById("kpiMarginPercent").innerText = `${marginPct}% margen operacional`;
       document.getElementById("kpiAvgTicket").innerText = `$${avgTicket.toLocaleString('es-CL')}`;
       document.getElementById("kpiPointsAwarded").innerText = `${totalPoints} pts`;
 
+      // Payment breakdown calculation
+      const payMap = { "Efectivo": 0, "Débito / POS": 0, "Transferencia": 0, "Pago en App": 0 };
+      filteredSales.forEach(s => {
+        const pKey = s.payment || "Efectivo";
+        payMap[pKey] = (payMap[pKey] || 0) + s.total;
+      });
+
+      const payGrid = document.getElementById("paymentBreakdownGrid");
+      if (payGrid) {
+        payGrid.innerHTML = Object.entries(payMap).map(([pName, pAmt]) => `
+          <div style="background: var(--bg-input); padding: 12px; border-radius: 8px;">
+            <div style="font-size: 0.8rem; color: var(--chalk-muted);">${pName}</div>
+            <div style="font-size: 1.1rem; font-weight: 800; color: var(--chalk-white); margin-top: 4px;">$${pAmt.toLocaleString('es-CL')}</div>
+          </div>
+        `).join("");
+      }
+
       const baseCounts = {};
       BASE_INGREDIENTS.forEach(ing => baseCounts[ing] = 0);
-      salesData.forEach(s => s.baseIngredients && s.baseIngredients.forEach(i => baseCounts[i] = (baseCounts[i] || 0) + 1));
+      filteredSales.forEach(s => s.baseIngredients && s.baseIngredients.forEach(i => baseCounts[i] = (baseCounts[i] || 0) + 1));
       const sortedBase = Object.entries(baseCounts).sort((a,b) => b[1] - a[1]);
       const maxBase = Math.max(...Object.values(baseCounts), 1);
 
@@ -1211,7 +1449,7 @@
       `).join("");
 
       const bevCounts = {};
-      salesData.forEach(s => {
+      filteredSales.forEach(s => {
         if (s.beverages) {
           s.beverages.forEach(b => {
             const name = b.split(" (x")[0];
@@ -1240,6 +1478,145 @@
         </div>
       `).join("");
     }
-  </script>
+
+    function printReceipt(saleId) {
+      const sale = salesData.find(s => s.id === saleId);
+      if (!sale) return;
+
+      const printArea = document.getElementById("receiptPrintArea");
+      if (!printArea) return;
+
+      let itemsListHtml = "";
+      if (sale.baseIngredients && sale.baseIngredients.length > 0) {
+        itemsListHtml += `<div class="receipt-row"><span>1x Pizza Personalizada</span></div>`;
+        itemsListHtml += `<div style="font-size:0.8rem; padding-left:10px; color:#333;">Ingr: ${sale.baseIngredients.join(", ")}</div>`;
+      }
+      if (sale.extraIngredients && sale.extraIngredients.length > 0) {
+        itemsListHtml += `<div style="font-size:0.8rem; padding-left:10px; color:#333;">Extras: ${sale.extraIngredients.join(", ")}</div>`;
+      }
+      if (sale.beverages && sale.beverages.length > 0) {
+        sale.beverages.forEach(bev => {
+          itemsListHtml += `<div class="receipt-row"><span>${bev}</span></div>`;
+        });
+      }
+
+      printArea.innerHTML = `
+        <div class="receipt-header">
+          <div class="receipt-title">ZETAS PIZZERÍA</div>
+          <div style="font-size:0.8rem;">Especialistas en Sabor</div>
+          <div style="font-size:0.75rem; margin-top:4px;">Ticket #${sale.id.toString().slice(-6)}</div>
+          <div style="font-size:0.75rem;">Fecha: ${sale.date} ${sale.time}</div>
+        </div>
+
+        <div style="font-size:0.85rem; margin-bottom:8px;">
+          <div><strong>Cliente:</strong> ${sale.clientName}</div>
+          <div><strong>Fono:</strong> ${sale.clientPhone}</div>
+          <div><strong>Dirección:</strong> ${sale.clientAddress}</div>
+          <div><strong>Canal / Turno:</strong> ${sale.channel} (${sale.turno})</div>
+          <div><strong>Método Pago:</strong> ${sale.payment}</div>
+        </div>
+
+        ${sale.notes ? `<div class="receipt-notes"><strong>Observaciones:</strong> ${sale.notes}</div>` : ''}
+
+        <div class="receipt-divider"></div>
+        <div style="font-weight:bold; font-size:0.85rem; margin-bottom:5px;">DETALLE DE PRODUCTOS:</div>
+        ${itemsListHtml}
+        <div class="receipt-divider"></div>
+
+        ${sale.discountAmount > 0 ? `<div class="receipt-row"><span>Descuento (${sale.promoType}):</span><span>-$${sale.discountAmount.toLocaleString('es-CL')}</span></div>` : ''}
+        <div class="receipt-row" style="font-weight:bold; font-size:1.05rem;"><span>TOTAL A PAGAR:</span><span>$${sale.total.toLocaleString('es-CL')}</span></div>
+        ${sale.payment === 'Efectivo' && sale.cashGiven ? `
+          <div class="receipt-row" style="font-size:0.85rem;"><span>Efectivo Entregado:</span><span>$${sale.cashGiven.toLocaleString('es-CL')}</span></div>
+          <div class="receipt-row" style="font-size:0.85rem;"><span>Vuelto / Cambio:</span><span>$${(sale.changeAmount || 0).toLocaleString('es-CL')}</span></div>
+        ` : ''}
+
+        <div class="receipt-divider"></div>
+        <div style="text-align:center; font-size:0.75rem;">
+          ¡Gracias por tu preferencia!<br>
+          ⭐ Puntos de Fidelidad ganados: +${sale.pointsEarned} pts
+        </div>
+      `;
+
+      document.getElementById("receiptModal").style.display = "flex";
+    }
+
+    function triggerPrint() {
+      window.print();
+    }
+
+    function closeReceiptModal() {
+      document.getElementById("receiptModal").style.display = "none";
+    }
+
+
+    function filterClientsTable() {
+      const searchVal = (document.getElementById("clientSearchInput")?.value || "").toLowerCase().trim();
+      const filtered = clientsData.filter(c =>
+        c.name.toLowerCase().includes(searchVal) ||
+        c.phone.toLowerCase().includes(searchVal) ||
+        c.address.toLowerCase().includes(searchVal)
+      );
+
+      const cTbody = document.getElementById("clientsTableBody");
+      if (!cTbody) return;
+
+      cTbody.innerHTML = filtered.length === 0 ? `<tr><td colspan="5" style="text-align:center; color:var(--chalk-muted);">No se encontraron clientes.</td></tr>` :
+        filtered.sort((a,b) => b.points - a.points).map(c => `
+          <tr>
+            <td><strong>${c.name}</strong></td>
+            <td>${c.phone}</td>
+            <td>${c.address}</td>
+            <td><span class="tag tag-points">⭐ ${c.points} pts</span></td>
+            <td>
+              <button class="btn btn-ghost" style="padding:3px 6px; font-size:0.75rem; margin-right:4px;" onclick="applyClientOrder('${c.phone}')" title="Cargar a Pedido">🛒 Usar</button>
+              <button class="btn btn-ghost" style="padding:3px 6px; font-size:0.75rem;" onclick="viewClientHistory('${c.phone}')" title="Ver Historial">📜</button>
+            </td>
+          </tr>
+        `).join("");
+    }
+
+    function viewClientHistory(phone) {
+      const client = clientsData.find(c => c.phone === phone);
+      if (!client) return;
+      const history = salesData.filter(s => s.clientPhone === phone || s.clientName.toLowerCase() === client.name.toLowerCase());
+
+      let msg = `📜 HISTORIAL DE COMPRAS: ${client.name.toUpperCase()}
+`;
+      msg += `Puntos acumulados: ${client.points} pts
+`;
+      msg += `Total compras registradas: ${history.length}
+
+`;
+
+      if (history.length === 0) {
+        msg += "Aún no registra compras en este turno/historial activo.";
+      } else {
+        let totalSpent = 0;
+        history.forEach((h, idx) => {
+          totalSpent += h.total;
+          msg += `${idx + 1}. [${h.date} ${h.time}] - $${h.total.toLocaleString('es-CL')} (${h.channel})
+`;
+        });
+        msg += `
+Total gastado: $${totalSpent.toLocaleString('es-CL')}`;
+      }
+      alert(msg);
+    }
+
+</script>
+
+  <!-- MODAL RECEIPT / TICKET DE VENTA Y COCINA -->
+  <div id="receiptModal" class="receipt-modal-overlay" style="display: none;">
+    <div style="display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; max-width: 360px;">
+      <div id="receiptPrintArea" class="receipt-modal-content">
+        <!-- Content will be rendered by printReceipt() -->
+      </div>
+      <div class="no-print" style="display: flex; gap: 10px;">
+        <button class="btn btn-green" onclick="triggerPrint()"><span style="font-size:1.1rem">🖨️</span> Imprimir Ticket</button>
+        <button class="btn btn-ghost" onclick="closeReceiptModal()" style="background:#444; color:#fff;">❌ Cerrar</button>
+      </div>
+    </div>
+  </div>
+
 </body>
 </html>
